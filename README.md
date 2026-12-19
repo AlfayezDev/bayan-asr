@@ -19,9 +19,9 @@ tags:
 On the Saudi-dialect test set SADA, it cuts Nano's word error rate from **33.0% to 28.0%**. That puts small Nano ahead of the larger 2B model with standard decoding (29.7%).
 
 ## How it works
-1. **Smarter decoding.** Dynamic beam-2 search keeps two hypotheses when the model is unsure and collapses to one when it is confident. This step runs on every clip.
+1. **Beam-2 decoding.** Deterministic beam search with two hypotheses, ranked by length-normalised log-probability, stopping once two hypotheses have finished. "Dynamic" refers to the compact cache layout: only live rows are forwarded. Its output is the same as `generate(num_beams=2, length_penalty=1.0, early_stopping=True)` (checked in `tests/test_model.py`). This step runs on every clip.
 2. **Windowed re-decoding of long recordings.** 20 s windows with a 10 s hop slide over the whole recording, so each segment is decoded with its surrounding audio. Each word is timed and mapped back to its segment.
-3. **Damage guard.** For each segment where the two versions differ, Nano scores both on the segment audio. The windowed version replaces the per-segment version only if its score on the differing words is not worse by more than 0.1.
+3. **Damage guard.** For each segment where the two versions differ, Nano scores both on the segment audio. The windowed version replaces the per-segment version only if its summed log-probability on the differing words (plus one word either side) is not worse by more than 0.1 nat. The sum leans towards the shorter text, which blocks the windowed version's typical error, inserted words from neighbouring audio (see `bayan/guard.py`).
 
 Steps 2 and 3 apply only when a full recording is available. For isolated short clips, BAYAN is step 1 alone.
 
@@ -74,6 +74,8 @@ rows = b.transcribe_recording("recording.wav", segments=[(3.99, 14.89), (15.96, 
 ```
 If no segments are given, a simple energy-based voice activity detector creates them. That detector is a convenience and was not part of the evaluated method.
 
+Audio longer than one model chunk (about 35 s) is split by the processor at quiet points, and each chunk is decoded on its own.
+
 ## CPU
 - **Hardware:** BAYAN runs on CPU and GPU. Device is chosen automatically, using float32 on CPU and bfloat16 on GPU.
 - **Speed:** on a laptop CPU (Intel Core Ultra 7 155H), 10 SADA segments (30.6 s of speech):
@@ -86,9 +88,17 @@ If no segments are given, a simple energy-based voice activity detector creates 
 - **Requirement:** load the model once per process. The first call pays a warm-up cost.
 
 ## Requirements and caveats
-- **`torchaudio` is required.** Without it, word timing fails silently and windowed words are assigned to the wrong segments.
+- **`torchaudio` is required** for the full mode (word timing). Without it, `transcribe_recording` raises `ImportError`; `--light` still works.
 - **`transformers`** is pinned to the commit used in our evaluation.
 - **Use case:** BAYAN helps most on long, conversational dialect recordings. On isolated read or broadcast clips, expect small or no gains.
+
+## Tests and evaluation
+```bash
+python -m pytest                                   # model-free logic tests
+BAYAN_MODEL_TESTS=1 python -m pytest tests/test_model.py   # loads Nano (~1 GB)
+python scripts/eval_sada.py decode --files batch_1/6k_SBA_107_0.wav --out runs/sada.jsonl
+python scripts/eval_sada.py score runs/sada.jsonl  # greedy / FB2D / C2 / guard margins, with deletions and insertions
+```
 
 ## Credits and license
 - **Base model:** Cohere Transcribe 2.0 Nano by Cohere Labs (Apache-2.0).

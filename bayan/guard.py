@@ -7,6 +7,13 @@ SPAN RULE
      covers [j1-1, j2+1) clipped. For the base: the same on base ranges [i1-1, i2+1). No difference -> whole sentence.
   3. The span score is the sum of log p over the tokens whose character offsets overlap the raw words of the span (EOS added iff the span
      contains the last normalised word).
+
+LENGTH EFFECT OF THE SUM
+  The span sums run over different token counts: for a deletion in C2 (base "a b c d e f g", C2 "a b c f g") the base span is "c d e f"
+  and the C2 span "c f", so the sum leans towards the shorter text, and it penalises insertions the same way. That is deliberate in
+  effect: C2's typical error is inserted words leaking in from neighbouring audio. On 9 SADA test recordings (scripts/eval_sada.py) a
+  per-token mean instead of the sum accepted more of those insertions and gave more errors at every margin tried. span_scores reports
+  the token counts so this can be re-checked.
 """
 import difflib
 import re
@@ -65,7 +72,11 @@ def _tokens_with_offsets(tk, text):
 
 @torch.inference_mode()
 def span_scores(engine, audio, texts, chunk=8):
-    """Teacher-forced Nano scores of `texts` (texts[0] = base) on `audio`. Returns (scores, span_scores), natural-log units, higher = better."""
+    """Teacher-forced Nano scores of `texts` (texts[0] = base) on `audio`.
+
+    Returns (scores, span_scores, span_tokens): full-sequence and span log-probabilities (natural log, higher = better) and the number of
+    tokens each span score sums over.
+    """
     from transformers.models.cohere_asr_v2.modeling_cohere_asr_v2 import CohereAsrV2EncoderModelOutput
     model, proc = engine.model, engine.proc
     tk = proc.tokenizer
@@ -77,7 +88,7 @@ def span_scores(engine, audio, texts, chunk=8):
     enc = engine.encode(inp)
     prompt = inp["decoder_input_ids"][0].tolist(); pl = len(prompt)
     toks = [_tokens_with_offsets(tk, t) for t in texts]
-    sc, ss = [None] * len(texts), [None] * len(texts)
+    sc, ss, nt = [None] * len(texts), [None] * len(texts), [None] * len(texts)
     for c0 in range(0, len(texts), chunk):
         idx = list(range(c0, min(len(texts), c0 + chunk)))
         N = len(idx)
@@ -98,20 +109,24 @@ def span_scores(engine, audio, texts, chunk=8):
             words, rng = maps[i]
             sp = spans[i]
             if len(sp) == len(words):
-                ss[i] = sc[i]; continue
+                ss[i] = sc[i]; nt[i] = len(tl); continue
             ivs = [rng[w] for w in sp]
-            tot = 0.0
+            tot, n = 0.0, 0
             for t, (s, e_) in enumerate(offs):
                 if any(s < b2 and e_ > a2 for a2, b2 in ivs):
-                    tot += tl[t]
+                    tot += tl[t]; n += 1
             if words and (len(words) - 1) in sp:
-                tot += tl[len(ids)]
-            ss[i] = float(tot)
-    return sc, ss
+                tot += tl[len(ids)]; n += 1
+            ss[i] = float(tot); nt[i] = n
+    return sc, ss, nt
+
+
+def guard_decision(ss, margin=MARGIN):
+    """Accept C2 given span scores ss = [fb2d, c2]."""
+    return ss[0] is not None and ss[1] is not None and ss[1] - ss[0] >= margin
 
 
 def accept_c2(engine, audio_padded, fb2d_text, c2_text):
-    """Returns (accept: bool, span_scores [fb2d, c2])."""
-    _, ss = span_scores(engine, audio_padded, [fb2d_text, c2_text])
-    ok = ss[0] is not None and ss[1] is not None and ss[1] - ss[0] >= MARGIN
-    return bool(ok), ss
+    """Returns (accept: bool, span_scores [fb2d, c2], span_tokens [fb2d, c2])."""
+    _, ss, nt = span_scores(engine, audio_padded, [fb2d_text, c2_text])
+    return guard_decision(ss), ss, nt

@@ -1,6 +1,5 @@
 """Public API: the Bayan class."""
 import time
-import warnings
 from math import gcd
 
 import numpy as np
@@ -11,6 +10,16 @@ from .model import Engine
 from .text import normalize
 from .vad import energy_segments
 from .windows import SR, c2_texts
+
+
+def _chunk_rows(inp):
+    """The processor splits audio longer than one model chunk (~35 s) into several rows at quiet points. FB2D decodes one row at a
+    time, so return single-row inputs, one per chunk, in order."""
+    n = int(inp["input_features"].shape[0])
+    if n == 1:
+        return [inp]
+    keys = ("input_features", "attention_mask", "decoder_input_ids")
+    return [dict({k: inp[k][i:i + 1] for k in keys}, audio_chunk_index=[(0, None)]) for i in range(n)]
 
 
 def load_audio(path):
@@ -42,25 +51,26 @@ class Bayan:
         self.details = {}
 
     # ------------------------------------------------------------------ clips
-    def _inputs(self, audio):
-        inp = self.engine.make_inputs(audio)
-        if int(inp["input_features"].shape[0]) != 1:
-            warnings.warn("audio is longer than one model chunk; decode isolated clips shorter than ~35 s (use transcribe_recording for long audio)")
-        return inp
+    def _fb2d_audio(self, audio):
+        """FB2D on a path or 16 kHz float32 array. Audio longer than one model chunk is split by the processor at quiet points and
+        each chunk is decoded on its own (FB2D decodes one chunk at a time)."""
+        texts = []
+        for inp in _chunk_rows(self.engine.make_inputs(audio)):
+            enc = self.engine.encode(inp)
+            texts.append(_fb2d.fb2d(self.engine, inp, enc)["text"])
+        return " ".join(t.strip() for t in texts if t and t.strip())
 
     def transcribe_clip(self, path):
-        """FB2D transcript of a short isolated clip (path or 16 kHz float32 array)."""
+        """FB2D transcript of an isolated clip (path or 16 kHz float32 array)."""
         t0 = time.perf_counter()
-        inp = self._inputs(path)
-        enc = self.engine.encode(inp)
-        text = _fb2d.fb2d(self.engine, inp, enc)["text"]
+        text = self._fb2d_audio(path)
         self.timings = {"fb2d": time.perf_counter() - t0}
         return text
 
     def greedy_clip(self, path):
         """Plain greedy transcript (baseline for comparison)."""
         t0 = time.perf_counter()
-        inp = self._inputs(path)
+        inp = self.engine.make_inputs(path)
         enc = self.engine.encode(inp)
         text = _fb2d.greedy(self.engine, inp, enc)
         self.timings = {"greedy": time.perf_counter() - t0}
@@ -99,8 +109,9 @@ class Bayan:
                     continue
                 n_diff += 1
                 pad = x[int(max(0, a - PAD_S) * SR):int(min(dur, b + PAD_S) * SR)]
-                ok, ss = accept_c2(self.engine, pad, base[i], c2[i])
+                ok, ss, nt = accept_c2(self.engine, pad, base[i], c2[i])
                 out[i]["guard_span_scores"] = {"FB2D": ss[0], "C2": ss[1]}
+                out[i]["guard_span_tokens"] = {"FB2D": nt[0], "C2": nt[1]}
                 if ok:
                     out[i]["text"] = c2[i]; out[i]["source"] = "C2"
             tm["guard"] = time.perf_counter() - t0
@@ -113,6 +124,4 @@ class Bayan:
     def _fb2d_clip(self, clip):
         if len(clip) == 0:
             return ""
-        inp = self._inputs(clip)
-        enc = self.engine.encode(inp)
-        return _fb2d.fb2d(self.engine, inp, enc)["text"]
+        return self._fb2d_audio(clip)

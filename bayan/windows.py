@@ -2,7 +2,7 @@
 centres; kept words assigned to segments by time."""
 import numpy as np
 
-from .align import word_times
+from .align import require_torchaudio, word_times
 from .fb2d import fb2d
 
 TOL = 0.1
@@ -14,9 +14,9 @@ SR = 16000
 def decode_clip(engine, x):
     """FB2D on a 16 kHz float32 clip -> (text, [(word, start_s, end_s)], flags). Times are relative to the clip."""
     inp = engine.make_inputs(x)
-    enc = engine.encode(inp)
+    enc = engine.encode(inp, alignment=True)  # one encoder pass serves both decoding and word timing
     text = fb2d(engine, inp, enc)["text"]
-    words, flags = word_times(engine, inp, text, len(x))
+    words, flags = word_times(engine, inp, text, len(x), enc=enc)
     return text, words, flags
 
 
@@ -33,6 +33,7 @@ def make_windows(dur, win=WIN, hop=HOP):
 
 def c2_texts(engine, x, segments, win=WIN, hop=HOP, tol=TOL):
     """segments: list of (start_s, end_s) relative to the recording. Returns (list of C2 texts, one per segment, info dict)."""
+    require_torchaudio()
     dur = len(x) / float(SR)
     T = [{"start": float(a), "end": float(b), "i": i} for i, (a, b) in enumerate(segments)]
     wins = make_windows(dur, win, hop)

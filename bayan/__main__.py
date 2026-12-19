@@ -4,7 +4,8 @@ import sys
 
 
 def _load_segments(path):
-    d = json.load(open(path, encoding="utf-8"))
+    with open(path, encoding="utf-8") as f:
+        d = json.load(f)
     if isinstance(d, dict):
         if "segments" in d:
             d = d["segments"]

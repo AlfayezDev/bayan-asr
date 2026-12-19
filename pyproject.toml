@@ -23,7 +23,8 @@ dependencies = [
 Homepage = "https://github.com/fsn007fsn007/bayan-asr"
 
 [project.optional-dependencies]
-test = ["pytest"]
+test = ["pytest", "huggingface_hub"]
+eval = ["jiwer", "huggingface_hub"]
 
 [project.scripts]
 bayan = "bayan.__main__:main"
