@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bayan-asr"
+version = "0.1.0"
+description = "BAYAN: a training-free decoding layer (FB2D beam-2, C2 windowing, G6 damage guard) on top of the frozen Cohere Transcribe 2.0 Nano ASR model."
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+dependencies = [
+    "torch",
+    "torchaudio",
+    "transformers @ git+https://github.com/huggingface/transformers.git@5cae48904109d566abca842923786e7fd63fd16c",
+    "soundfile",
+    "soxr",
+    "scipy",
+    "numpy",
+]
+
+[project.urls]
+Homepage = "https://github.com/fsn007fsn007/bayan-asr"
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+bayan = "bayan.__main__:main"
+
+[tool.setuptools]
+packages = ["bayan"]
